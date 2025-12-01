@@ -764,6 +764,16 @@ async def stream_agent_run(
         "Access-Control-Allow-Origin": "*"
     })
 
+@router.get("/stream/agent/{agent_run_id}")
+async def stream_agent_run_alias(
+    agent_run_id: str,
+    token: Optional[str] = None,
+    request: Request = None
+):
+    """Alias endpoint for /stream/agent/{agent_run_id} -> /agent-run/{agent_run_id}/stream"""
+    # Delegate to the existing stream endpoint
+    return await stream_agent_run(agent_run_id, token, request)
+
 async def generate_and_update_project_name(project_id: str, prompt: str):
     """Generates a project name using an LLM and updates the database."""
     logger.info(f"Starting background task to generate name for project: {project_id}")
