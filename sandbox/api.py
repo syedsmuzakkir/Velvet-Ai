@@ -392,3 +392,93 @@ async def ensure_project_sandbox_active(
     except Exception as e:
         logger.error(f"Error ensuring sandbox is active for project {project_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/project/{project_id}/sandbox/create")
+async def create_project_sandbox(
+    project_id: str,
+    request: Request = None,
+    user_id: Optional[str] = Depends(get_optional_user_id)
+):
+    """
+    Create a Daytona sandbox for an existing project and persist its ID/credentials
+    in the project's `sandbox` field. This is intended as an admin/helper endpoint
+    to recover when a stored sandbox ID no longer exists in Daytona.
+    """
+    logger.info(f"Received request to create sandbox for project {project_id}, user_id: {user_id}")
+    client = await db.client
+
+    # Verify project exists and access
+    project_result = await client.table('projects').select('*').eq('project_id', project_id).execute()
+    if not project_result.data or len(project_result.data) == 0:
+        logger.error(f"Project not found: {project_id}")
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    project_data = project_result.data[0]
+
+    # For private projects, require authenticated user and membership
+    if not project_data.get('is_public'):
+        if not user_id:
+            logger.error(f"Authentication required to create sandbox for private project {project_id}")
+            raise HTTPException(status_code=401, detail="Authentication required for this resource")
+
+        account_id = project_data.get('account_id')
+        if account_id:
+            account_user_result = await client.table('basejump.account_user').select('account_role').eq('user_id', user_id).eq('account_id', account_id).execute()
+            if not (account_user_result.data and len(account_user_result.data) > 0):
+                logger.error(f"User {user_id} not authorized to create sandbox for project {project_id}")
+                raise HTTPException(status_code=403, detail="Not authorized to access this project")
+
+    try:
+        # Create a new sandbox via the sandbox module
+        sandbox_pass = str(uuid.uuid4())
+        sandbox = await create_sandbox(sandbox_pass, project_id)
+        sandbox_id = sandbox.id if hasattr(sandbox, 'id') else getattr(sandbox, 'id', None)
+
+        # Try to obtain preview links and token if available
+        vnc_url = None
+        website_url = None
+        token = None
+        try:
+            vnc_link = await sandbox.get_preview_link(6080)
+            website_link = await sandbox.get_preview_link(8080)
+            vnc_url = vnc_link.url if hasattr(vnc_link, 'url') else str(vnc_link)
+            website_url = website_link.url if hasattr(website_link, 'url') else str(website_link)
+            if hasattr(vnc_link, 'token'):
+                token = vnc_link.token
+        except Exception:
+            logger.debug("Preview links not available for new sandbox; continuing")
+
+        # Persist sandbox info to the project
+        update_result = await client.table('projects').update({
+            'sandbox': {
+                'id': sandbox_id,
+                'pass': sandbox_pass,
+                'vnc_preview': vnc_url,
+                'sandbox_url': website_url,
+                'token': token
+            }
+        }).eq('project_id', project_id).execute()
+
+        if not update_result.data:
+            # Attempt cleanup of sandbox if DB persist failed
+            try:
+                await delete_sandbox(sandbox_id)
+            except Exception:
+                logger.warning(f"Failed to delete sandbox {sandbox_id} after DB update failure")
+            raise HTTPException(status_code=500, detail="Failed to persist sandbox in database")
+
+        logger.info(f"Created and persisted sandbox {sandbox_id} for project {project_id}")
+        return {
+            "status": "success",
+            "sandbox_id": sandbox_id,
+            "vnc_preview": vnc_url,
+            "sandbox_url": website_url,
+            "token": token
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating sandbox for project {project_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to create sandbox: {str(e)}")

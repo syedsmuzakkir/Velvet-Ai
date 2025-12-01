@@ -32,11 +32,17 @@ else:
 
 daytona = AsyncDaytona(daytona_config)
 _local_sandboxes = set()
+_local_sandbox_objs = {}
 
 async def get_or_start_sandbox(sandbox_id: str) -> AsyncSandbox:
     """Retrieve a sandbox by ID, check its state, and start it if needed."""
     
     logger.info(f"Getting or starting sandbox with ID: {sandbox_id}")
+
+    # If we created a local fallback sandbox earlier, return it directly
+    if sandbox_id in _local_sandbox_objs:
+        logger.debug(f"Returning local fallback sandbox for ID: {sandbox_id}")
+        return _local_sandbox_objs[sandbox_id]
 
     try:
         sandbox = await daytona.get(sandbox_id)
@@ -160,8 +166,14 @@ async def create_sandbox(password: str, project_id: str = None) -> AsyncSandbox:
         logger.debug(f"Created local fallback sandbox with ID: {local_id}")
         # track local sandboxes so delete_sandbox can be a no-op
         _local_sandboxes.add(local_id)
+        local_sandbox = LocalSandbox(local_id)
+        # store the actual LocalSandbox instance so callers can retrieve it
+        try:
+            _local_sandbox_objs[local_id] = local_sandbox
+        except Exception:
+            logger.debug("Could not store local sandbox instance in registry")
 
-        return LocalSandbox(local_id)
+        return local_sandbox
 
     # Create the sandbox via Daytona
     sandbox = await daytona.create(params)
