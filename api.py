@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from services import redis
 import sentry
+import os
 from contextlib import asynccontextmanager
 from agentpress.thread_manager import ThreadManager
 from services.supabase import DBConnection
@@ -136,6 +137,25 @@ async def log_requests_middleware(request: Request, call_next):
 # Start with production domains and then extend for local/staging as needed
 allowed_origins = ["https://www.suna.so", "https://suna.so"]
 allow_origin_regex = None
+
+# Allow adding extra allowed origins via environment variable(s).
+# Use a comma-separated ALLOWED_ORIGINS or a single FRONTEND_URL env var to add your Vercel/Replit origin.
+extra = os.getenv("ALLOWED_ORIGINS")
+if extra:
+    for o in [x.strip() for x in extra.split(',') if x.strip()]:
+        allowed_origins.append(o)
+
+frontend_url_env = os.getenv("FRONTEND_URL") or os.getenv("NEXT_PUBLIC_URL") or os.getenv("NEXT_PUBLIC_FRONTEND_URL")
+if frontend_url_env:
+    # Ensure frontend url is present in the allow list
+    if frontend_url_env not in allowed_origins:
+        allowed_origins.append(frontend_url_env)
+
+# Also allow Render backend URL (for internal or cross-region requests)
+render_backend_url = os.getenv("RENDER_EXTERNAL_URL") or os.getenv("BACKEND_URL")
+if render_backend_url:
+    if render_backend_url not in allowed_origins:
+        allowed_origins.append(render_backend_url)
 
 # Add local development origins (include common localhost variants and ports)
 if config.ENV_MODE == EnvMode.LOCAL:
