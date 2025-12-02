@@ -1399,7 +1399,22 @@ async def create_agent(
             "version_count": 1
         }
         
-        new_agent = await client.table('agents').insert(insert_data).execute()
+        # Try inserting with the full payload. If the DB schema is missing the
+        # 'config' column (PGRST204), retry the insert without it so the
+        # operation doesn't fail for users. This makes the backend resilient
+        # while a proper DB migration is applied.
+        try:
+            new_agent = await client.table('agents').insert(insert_data).execute()
+        except Exception as e_insert:
+            err_str = str(e_insert)
+            # Detect PostgREST schema errors mentioning the 'config' column
+            if "Could not find the 'config' column" in err_str or 'PGRST204' in err_str:
+                logger.warning("agents table missing 'config' column; retrying insert without config field")
+                insert_data.pop('config', None)
+                new_agent = await client.table('agents').insert(insert_data).execute()
+            else:
+                # Re-raise so outer handler logs and returns 500 as before
+                raise
         
         if not new_agent.data:
             raise HTTPException(status_code=500, detail="Failed to create agent")
@@ -1421,7 +1436,18 @@ async def create_agent(
             "created_by": user_id
         }
         
-        new_version = await client.table('agent_versions').insert(version_data).execute()
+        # Insert version row; retry without 'config' if agent_versions schema
+        # is missing that column (defensive for older schemas)
+        try:
+            new_version = await client.table('agent_versions').insert(version_data).execute()
+        except Exception as e_ver:
+            err_ver = str(e_ver)
+            if "Could not find the 'config' column" in err_ver or 'PGRST204' in err_ver:
+                logger.warning("agent_versions table missing 'config' column; retrying insert without config field")
+                version_data.pop('config', None)
+                new_version = await client.table('agent_versions').insert(version_data).execute()
+            else:
+                raise
         
         if new_version.data:
             version = new_version.data[0]
